@@ -91,6 +91,8 @@ L_s\@:	.asciz "\s"
 	ldr	\reg, [\reg]
 .endm
 
+FRAME_W = 72                            // widest row: the board plus its key
+
 	.text
 	.p2align 2
 
@@ -137,6 +139,9 @@ _emit:
 	mov	x3, x1
 	LDQ	x9, use_color
 	LA	x10, colortab
+	LDQ	x4, at_bol
+	LDQ	x5, nl_count
+	LDQ	x6, lmargin
 1:	ldrb	w2, [x0], 1
 	cbz	w2, 3f
 	cmp	w2, 21
@@ -148,9 +153,25 @@ _emit:
 	cbz	w12, 1b
 	strb	w12, [x1], 1
 	b	4b
-2:	strb	w2, [x1], 1
+2:	cbz	x9, 7f                          // plain transcripts keep the left edge
+	cmp	w2, 10
+	b.ne	5f
+	mov	x4, 1
+	add	x5, x5, 1
+	b	7f
+5:	cbz	x4, 7f
+	mov	x4, 0
+	mov	x7, x6
+	mov	w8, 32
+6:	cbz	x7, 7f
+	strb	w8, [x1], 1
+	sub	x7, x7, 1
+	b	6b
+7:	strb	w2, [x1], 1
 	b	1b
-3:	sub	x2, x1, x3
+3:	STQ	x4, at_bol
+	STQ	x5, nl_count
+	sub	x2, x1, x3
 	mov	x0, x3
 	mov	x1, 1
 	STDOUT	x3
@@ -223,8 +244,51 @@ _clear:
 	LDQ	x8, use_color
 	cbz	x8, 1f
 	SAY	"\033[H\033[2J\033[3J"
+	sub	sp, sp, 32
+	add	x2, sp, 16
+	str	x2, [sp]                        // ioctl is variadic: the pointer goes on the stack
+	mov	w0, 1
+	mov	x1, 0x7468                      // TIOCGWINSZ
+	movk	x1, 0x4008, lsl 16
+	bl	_ioctl
+	ldrh	w19, [sp, 16]                   // rows
+	ldrh	w20, [sp, 18]                   // columns
+	add	sp, sp, 32
+	cmp	w0, 0
+	csel	x19, x19, xzr, eq
+	csel	x20, x20, xzr, eq
+	STQ	x19, t_rows
+	subs	x8, x20, FRAME_W
+	csel	x8, x8, xzr, gt
+	lsr	x8, x8, 1
+	STQ	x8, lmargin
+	mov	x8, 1
+	STQ	x8, at_bol
+	STQ	xzr, nl_count
+	STQ	xzr, v_done
 	bl	_flush
 	LEAVE
+1:	LEAVE
+
+// vcenter: once per frame, push the finished frame down to the middle of
+// the window by inserting blank lines above it.
+_vcenter:
+	ENTER
+	LDQ	x8, use_color
+	cbz	x8, 1f
+	LDQ	x8, v_done
+	cbnz	x8, 1f
+	mov	x8, 1
+	STQ	x8, v_done
+	LDQ	x8, t_rows
+	LDQ	x9, nl_count
+	add	x9, x9, 1
+	subs	x1, x8, x9
+	b.le	1f
+	lsr	x1, x1, 1
+	cbz	x1, 1f
+	mov	x2, x1
+	SAY	"\0337\033[H\033[%ldL\0338\033[%ldB"
 1:	LEAVE
 
 _divider:
@@ -287,12 +351,16 @@ _readline:
 	ENTER
 	mov	x19, x1
 	bl	_outf
+	bl	_vcenter
 	bl	_flush
 	LA	x0, inbuf
 	mov	w1, 512
 	STDIN	x2
 	bl	_fgets
 	cbz	x0, _rain_exit
+	mov	x8, 1
+	STQ	x8, at_bol
+	ADDQ	nl_count, 1
 	LA	x0, inbuf
 	mov	w1, 10
 	bl	_strchr
@@ -719,33 +787,26 @@ _map_glyph:
 
 _map:
 	ENTER
-	SAY	"\022╭"
-	STR	x0, "─"
-	mov	x1, 16
-	bl	_rep
-	SAY	"╮\001\n"
+	SAY	"\022╭───────┬───────┬───────┬───────┬───────╮\001\n"
 	mov	x20, 4
-1:	SAY	"\022│\001 "
+1:	SAY	"\022│\001"
 	mov	x19, 0
-2:	SAY	" "
-	mov	x0, x19
+2:	mov	x0, x19
 	mov	x1, x20
 	bl	_map_glyph
-	bl	_outf
-	SAY	" "
+	mov	x1, x0
+	SAY	"   %s   \022│\001"
 	add	x19, x19, 1
 	cmp	x19, 5
 	b.lo	2b
 	LA	x8, map_key
 	ldr	x1, [x8, x20, lsl 3]
-	SAY	"\022│\001  %s\n"
+	SAY	"  %s\n"
 	subs	x20, x20, 1
-	b.ge	1b
-	SAY	"\022╰"
-	STR	x0, "─"
-	mov	x1, 16
-	bl	_rep
-	SAY	"╯\001\n"
+	b.lt	3f
+	SAY	"\022├───────┼───────┼───────┼───────┼───────┤\001\n"
+	b	1b
+3:	SAY	"\022╰───────┴───────┴───────┴───────┴───────╯\001\n"
 	LEAVE
 
 _status:
@@ -2557,6 +2618,11 @@ L_an:	.asciz "an"
 	.data
 	.p2align 3
 use_color:	.quad 0
+at_bol:	.quad 1
+nl_count:	.quad 0
+lmargin:	.quad 0
+t_rows:	.quad 0
+v_done:	.quad 0
 run_seed:	.quad 0
 rng_state:	.quad 0
 rng_step:	.quad 0x9e3779b97f4a7c15

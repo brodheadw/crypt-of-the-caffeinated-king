@@ -85,7 +85,7 @@ class TerminalRuns(unittest.TestCase):
             self.assertIn("Floor 2/3", run)
 
         def last_map(run):
-            rows = re.findall(r"^│  (\S  \S  \S  \S  \S) │", run, re.MULTILINE)
+            rows = re.findall(r"^│   (\S)   │   (\S)   │   (\S)   │   (\S)   │   (\S)   │", run, re.MULTILINE)
             self.assertGreaterEqual(len(rows), 5)
             return rows[-5:]
 
